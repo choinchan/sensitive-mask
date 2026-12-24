@@ -1,0 +1,12 @@
+<configuration>
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
+      <layout class="io.github.choinchan.sensitivemask.logback.MaskingPatternLayout">
+        <pattern>%d{HH:mm:ss} %-5level %logger{20} - %msg [phone=%X{userPhone}]%n%ex</pattern>
+      </layout>
+    </encoder>
+  </appender>
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+  </root>
+</configuration>
