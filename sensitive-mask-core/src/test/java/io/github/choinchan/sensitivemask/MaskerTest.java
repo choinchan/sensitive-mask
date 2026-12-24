@@ -74,6 +74,37 @@ class MaskerTest {
                 "");
     }
 
+    /** 알고 있는 한계: 개인정보인데 놓치는 모양. README 의 "못 하는 것"과 같이 고친다. */
+    static Stream<String> knownMisses() {
+        return Stream.of(
+                "010.1234.5678",
+                "(010)1234-5678",
+                "tel01012345678",
+                "900101 1234567",
+                "계좌 110123456789");
+    }
+
+    /** 알고 있는 한계: 개인정보가 아닌데 가려지는 모양. */
+    static Stream<Arguments> knownFalseAlarms() {
+        return Stream.of(
+                // 2027-01-27 부터는 밀리초 시각의 앞 7자리가 "18년 1월 1일생"처럼 보이는 때가 있다.
+                Arguments.of("epoch 1801011234567", "epoch 180101*******"),
+                Arguments.of("운송장 1234-5678-9012", "운송장 ****-****-9012"),
+                Arguments.of("사업자 123-45-67890", "사업자 ***-**-*7890"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("knownMisses")
+    void knownMissesAreDocumented(String input) {
+        assertEquals(input, masker.mask(input));
+    }
+
+    @ParameterizedTest
+    @MethodSource("knownFalseAlarms")
+    void knownFalseAlarmsAreDocumented(String input, String expected) {
+        assertEquals(expected, masker.mask(input));
+    }
+
     @ParameterizedTest
     @MethodSource("shouldMask")
     void masks(String input, String expected) {

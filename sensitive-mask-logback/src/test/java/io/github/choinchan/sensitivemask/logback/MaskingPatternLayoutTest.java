@@ -7,8 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.joran.JoranConfigurator;
 import ch.qos.logback.classic.spi.LoggingEvent;
 import io.github.choinchan.sensitivemask.Masker;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
@@ -63,6 +68,30 @@ class MaskingPatternLayoutTest {
         assertFalse(line.contains("1234567"), line);
         assertFalse(line.contains("11111111"), line);
         assertFalse(line.contains("a.b@"), line);
+    }
+
+    /** examples/logback.xml 을 그대로 읽어, 콘솔에 찍힌 글이 가려졌는지 본다. */
+    @Test
+    void exampleXmlConfigurationMasksConsoleOutput() throws Exception {
+        PrintStream original = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        LoggerContext own = new LoggerContext();
+        own.setMDCAdapter(MDC.getMDCAdapter());
+        System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        try {
+            JoranConfigurator configurator = new JoranConfigurator();
+            configurator.setContext(own);
+            configurator.doConfigure(Path.of("..", "examples", "logback.xml").toFile());
+            own.getLogger("example").error("call {}", "010-1234-5678", new RuntimeException("card 4111111111111111"));
+        } finally {
+            own.stop();
+            System.setOut(original);
+        }
+        String printed = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(printed.contains("call 010-****-5678"), printed);
+        assertTrue(printed.contains("card 4111********1111"), printed);
+        assertFalse(printed.contains("010-1234-5678"), printed);
+        assertFalse(printed.contains("4111111111111111"), printed);
     }
 
     @Test
