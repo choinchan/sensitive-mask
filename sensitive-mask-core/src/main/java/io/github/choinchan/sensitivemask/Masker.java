@@ -1,15 +1,20 @@
 package io.github.choinchan.sensitivemask;
 
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * 글 속의 주민등록번호·카드번호·휴대폰번호·계좌번호·메일 주소를 가린다.
  *
- * <p>정규식을 쓰지 않고 왼쪽에서 오른쪽으로 한 번 훑는 방식이라, 입력 길이에 비례하는 시간만 든다
+ * <p>정규식을 쓰지 않고 왼쪽에서 오른쪽으로 훑는 방식이라, 입력 길이에 비례하는 시간만 든다
  * (되짚기가 없다). 숫자 후보는 "숫자 묶음 사이에 '-' 또는 공백 하나"로 이어진 덩어리에서 찾고,
  * 규칙마다 모양·검증(날짜, 룬 검사 등)을 통과한 것만 가린다.
+ *
+ * <p>숫자는 두 번 훑는다. 먼저 모양이 분명한 번호를 모두 찾고, 나눔 표시가 빠지거나 섞인 휴대폰번호는
+ * 그다음에 남은 자리에서만 찾는다. 그래서 느슨한 모양이 계좌·카드번호의 앞토막을 가로채지 못한다.
  */
 public final class Masker {
 
@@ -174,10 +179,32 @@ public final class Masker {
 
     // ------------------------------------------------------------------ 숫자
 
+    /** 가릴 자리 [start, end). skip 은 가리지 않고 건너뛸 앞 숫자 수(+82 의 82). */
+    private record Hit(int start, int end, int skip, Keep keep) {
+    }
+
     private String maskNumbers(String s) {
-        int n = s.length();
-        StringBuilder out = null;
+        List<Hit> hits = findNumbers(s);
+        if (rules.containsKey(Kind.PHONE)) {
+            hits = addLoosePhones(s, hits);
+        }
+        if (hits.isEmpty()) {
+            return s;
+        }
+        StringBuilder out = new StringBuilder(s.length());
         int copied = 0;
+        for (Hit h : hits) {
+            out.append(s, copied, h.start());
+            appendMaskedDigits(out, s, h.start(), h.end(), h.skip(), h.keep());
+            copied = h.end();
+        }
+        return out.append(s, copied, s.length()).toString();
+    }
+
+    /** 모양이 분명한 번호를 왼쪽부터 차례로 찾는다. */
+    private List<Hit> findNumbers(String s) {
+        int n = s.length();
+        List<Hit> hits = new ArrayList<>();
         int i = 0;
         int[] gs = new int[MAX_GROUPS];
         int[] ge = new int[MAX_GROUPS];
@@ -187,7 +214,7 @@ public final class Masker {
                 i++;
                 continue;
             }
-            if (i > 0 && isWord(s.charAt(i - 1)) || i > 1 && s.charAt(i - 1) == '.' && isDigit(s.charAt(i - 2))) {
+            if (!leftBoundaryOk(s, i)) {
                 i = runEnd(s, i);
                 continue;
             }
@@ -224,12 +251,7 @@ public final class Masker {
                     if (keep == null) {
                         continue;
                     }
-                    if (out == null) {
-                        out = new StringBuilder(n);
-                    }
-                    out.append(s, copied, gs[a]);
-                    appendMaskedDigits(out, s, gs[a], ge[b], skipAndKind[0], keep);
-                    copied = ge[b];
+                    hits.add(new Hit(gs[a], ge[b], skipAndKind[0], keep));
                     i = ge[b];
                     matched = true;
                     break;
@@ -239,10 +261,103 @@ public final class Masker {
                 i = chainContinues ? gs[1] : ge[k - 1];
             }
         }
-        if (out == null) {
-            return s;
+        return hits;
+    }
+
+    /**
+     * 나눔 표시가 빠지거나 섞인 휴대폰번호(010-12345678, 010 1234-5678, +82 1012345678)를 더 찾는다.
+     * 이미 찾은 자리(taken)와 조금이라도 겹치면 버린다. 011 302-1234-5678-91 의 011 302-1234 는 계좌번호의 앞토막이다.
+     */
+    private List<Hit> addLoosePhones(String s, List<Hit> taken) {
+        int n = s.length();
+        List<Hit> all = new ArrayList<>(taken.size());
+        int next = 0;
+        int i = 0;
+        int[] gs = new int[4];
+        int[] ge = new int[4];
+        while (i < n) {
+            if (next < taken.size() && i >= taken.get(next).start()) {
+                all.add(taken.get(next));
+                i = taken.get(next).end();
+                next++;
+                continue;
+            }
+            if (!isDigit(s.charAt(i))) {
+                i++;
+                continue;
+            }
+            Hit found = null;
+            if (leftBoundaryOk(s, i)) {
+                int limit = next < taken.size() ? taken.get(next).start() : n;
+                int k = 0;
+                int p = i;
+                while (true) {
+                    gs[k] = p;
+                    ge[k] = runEnd(s, p);
+                    p = ge[k] + 1;
+                    k++;
+                    if (k == gs.length || p >= limit || s.charAt(p - 1) != '-' && s.charAt(p - 1) != ' '
+                            || !isDigit(s.charAt(p))) {
+                        break;
+                    }
+                }
+                for (int b = k - 1; b >= 0 && found == null; b--) {
+                    if (rightBoundaryOk(s, ge[b])) {
+                        found = loosePhone(s, gs, ge, b);
+                    }
+                }
+            }
+            if (found != null) {
+                all.add(found);
+                i = found.end();
+            } else {
+                i = runEnd(s, i);
+            }
         }
-        return out.append(s, copied, n).toString();
+        return all;
+    }
+
+    /** 묶음 0..b 가 느슨한 모양의 휴대폰번호면 그 자리를, 아니면 null. */
+    private Hit loosePhone(String s, int[] gs, int[] ge, int b) {
+        int total = 0;
+        for (int g = 0; g <= b; g++) {
+            total += ge[g] - gs[g];
+        }
+        if (total < 10 || total > 12) {
+            return null;
+        }
+        char[] d = new char[total];
+        int pos = 0;
+        for (int g = 0; g <= b; g++) {
+            for (int x = gs[g]; x < ge[g]; x++) {
+                d[pos++] = s.charAt(x);
+            }
+        }
+        Keep phone = rules.get(Kind.PHONE);
+        if (gs[0] > 0 && s.charAt(gs[0] - 1) == '+') {
+            boolean ok = d[0] == '8' && d[1] == '2' && isMobileRest(d, 2, total)
+                    && ge[0] - gs[0] == 2 && b > 0 && phoneSplit(gs, ge, 1, b, 2);
+            return ok ? new Hit(gs[0], ge[b], 2, new Keep(Math.max(0, phone.head() - 1), phone.tail())) : null;
+        }
+        boolean ok = total <= 11 && d[0] == '0' && isMobileRest(d, 1, total) && phoneSplit(gs, ge, 0, b, 3);
+        return ok ? new Hit(gs[0], ge[b], 0, phone) : null;
+    }
+
+    /** 묶음 a..b 가 "앞자리(prefix) | 3~4 | 4"를 붙이거나 나눈 모양인지. 전체 자릿수는 부르는 쪽이 이미 확인했다. */
+    private static boolean phoneSplit(int[] gs, int[] ge, int a, int b, int prefix) {
+        int first = ge[a] - gs[a];
+        int last = ge[b] - gs[b];
+        return switch (b - a) {
+            case 0 -> true;
+            case 1 -> first == prefix || last == 4;
+            case 2 -> first == prefix && last == 4;
+            default -> false;
+        };
+    }
+
+    private static boolean leftBoundaryOk(String s, int start) {
+        return !(start > 0 && isWord(s.charAt(start - 1))
+                || start > 1 && s.charAt(start - 1) == '.' && isDigit(s.charAt(start - 2)));
     }
 
     private static boolean rightBoundaryOk(String s, int end) {
