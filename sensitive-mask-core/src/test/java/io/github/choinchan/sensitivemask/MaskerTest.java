@@ -19,7 +19,7 @@ class MaskerTest {
                 Arguments.of("주민번호 900101-1234567 확인", "주민번호 900101-******* 확인"),
                 Arguments.of("9001011234567", "900101*******"),
                 Arguments.of("0504153234567", "050415*******"),
-                // 카드번호: 공백·하이픈·붙여쓰기, 다른 길이(15자리 3-6-5)
+                // 카드번호: 공백·하이픈·붙여쓰기, 다른 길이(15자리 4-6-5)
                 Arguments.of("카드 4111 1111 1111 1111 결제", "카드 4111 **** **** 1111 결제"),
                 Arguments.of("4111-1111-1111-1111", "4111-****-****-1111"),
                 Arguments.of("4111111111111111", "4111********1111"),
@@ -33,6 +33,14 @@ class MaskerTest {
                 Arguments.of("010 1234 5678", "010 **** 5678"),
                 Arguments.of("+82 10-1234-5678", "+82 10-****-5678"),
                 Arguments.of("+82-10-1234-5678", "+82-10-****-5678"),
+                Arguments.of("010-12345678", "010-****5678"),
+                Arguments.of("0101234-5678", "010****-5678"),
+                Arguments.of("010 1234-5678", "010 ****-5678"),
+                Arguments.of("+82 1012345678", "+82 10****5678"),
+                Arguments.of("+82 10-12345678", "+82 10-****5678"),
+                Arguments.of("+82 10 1234-5678", "+82 10 ****-5678"),
+                Arguments.of("010-12345678 010-9876-5432", "010-****5678 010-****-5432"),
+                Arguments.of("010 1234-5678 4111-1111-1111-1111", "010 ****-5678 4111-****-****-1111"),
                 // 메일
                 Arguments.of("문의: user@example.com 로", "문의: u***@example.com 로"),
                 Arguments.of("a@b.co", "*@b.co"),
@@ -81,7 +89,10 @@ class MaskerTest {
                 "(010)1234-5678",
                 "tel01012345678",
                 "900101 1234567",
-                "계좌 110123456789");
+                "계좌 110123456789",
+                "카드 4111.1111.1111.1111",
+                "카드 4111 1111-1111 1111",
+                "유선 02-123-4567");
     }
 
     /** 알고 있는 한계: 개인정보가 아닌데 가려지는 모양. */
@@ -90,7 +101,9 @@ class MaskerTest {
                 // 2027-01-27 부터는 밀리초 시각의 앞 7자리가 "18년 1월 1일생"처럼 보이는 때가 있다.
                 Arguments.of("epoch 1801011234567", "epoch 180101*******"),
                 Arguments.of("운송장 1234-5678-9012", "운송장 ****-****-9012"),
-                Arguments.of("사업자 123-45-67890", "사업자 ***-**-*7890"));
+                Arguments.of("사업자 123-45-67890", "사업자 ***-**-*7890"),
+                Arguments.of("주문 010-20261225", "주문 010-****1225"),
+                Arguments.of("UUID 0f0e0d0c-1234-4567-8901-a0b0c0d0e0f0", "UUID 0f0e0d0c-****-****-8901-a0b0c0d0e0f0"));
     }
 
     @ParameterizedTest
@@ -115,6 +128,42 @@ class MaskerTest {
     @MethodSource("mustStayAsIs")
     void leavesOrdinaryNumbersAlone(String input) {
         assertEquals(input, masker.mask(input));
+    }
+
+    static Stream<Arguments> numbersAfterAMobilePrefix() {
+        // 011 은 휴대폰 앞자리이면서 은행코드로도 쓰인다. 뒤의 번호는 혼자 있을 때와 똑같이 가려져야 한다.
+        String[] numbers = {
+                "302-1234-5678-91", "3021-234-567891", "123-456789-01-234", // 계좌
+                "4111-1111-1111-1111", "3782-822463-10005",                 // 카드
+                "010-1234-5678", "900101-1234567"};
+        return Stream.of("011 ", "농협 011 ", "010 ", "+82 10 ", "3 ", "고객\n011 ")
+                .flatMap(front -> Stream.of(numbers).map(number -> Arguments.of(front, number)));
+    }
+
+    /** 앞의 숫자와 묶어 느슨한 휴대폰 모양으로 보면 계좌·카드번호의 가운데가 드러난다. */
+    @ParameterizedTest
+    @MethodSource("numbersAfterAMobilePrefix")
+    void aMobilePrefixInFrontDoesNotUncoverTheNextNumber(String front, String number) {
+        assertEquals(front + masker.mask(number) + " 입금", masker.mask(front + number + " 입금"));
+    }
+
+    @Test
+    void accountAndCardAfterBankCode011() {
+        assertEquals("011 ***-****-**78-91", masker.mask("011 302-1234-5678-91"));
+        assertEquals("011 4111-****-****-1111", masker.mask("011 4111-1111-1111-1111"));
+        assertEquals("011-9220 **** **** 3399", masker.mask("011-9220 9915 2298 3399"));
+    }
+
+    /** 알고 있는 한계: 앞 숫자까지 모두 공백으로 이어지면 휴대폰 모양이 먼저 맞아, 카드번호 뒷부분이 남는다. */
+    @Test
+    void cardAfterMobilePrefixWithSpacesOnlyIsPartlyMasked() {
+        assertEquals("011 **** 1111 1111 1111", masker.mask("011 4111 1111 1111 1111"));
+    }
+
+    @Test
+    void loosePhoneShapesFollowThePhoneRule() {
+        assertEquals("010-12345678", Masker.builder().disable(Masker.Kind.PHONE).build().mask("010-12345678"));
+        assertEquals("***-******78", Masker.builder().keep(Masker.Kind.PHONE, 0, 2).build().mask("010-12345678"));
     }
 
     @Test

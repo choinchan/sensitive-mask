@@ -28,6 +28,8 @@ class LongInputTest {
                 Arguments.of("digit run broken by dashes", ("0".repeat(1000) + "-").repeat(2000)),
                 Arguments.of("almost cards", "4111 1111 1111 111 ".repeat(100_000)),
                 Arguments.of("almost phones", "010-1234-567 ".repeat(160_000)),
+                Arguments.of("loose phones", "010 1234-5678 ".repeat(150_000)),
+                Arguments.of("almost loose phones", "010-1234567-".repeat(170_000)),
                 Arguments.of("at signs", "@".repeat(2_000_000)),
                 Arguments.of("a@ pairs", "a@".repeat(1_000_000)),
                 Arguments.of("long local part", "a".repeat(1_000_000) + "@" + "b".repeat(1_000_000)),
